@@ -2,10 +2,9 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { ArrowLeft, Delete, Lock } from 'lucide-react'
-import { legacyLogin, CONNECTION_ERROR } from '@/lib/auth'
 import {
-  type Account, MAX_USERNAME_BYTES, changePin, clearPendingCode, createAccount, currentAccount,
-  lookupAccount, migrateLegacy, pendingCode, signInWithCode, signOutAccount, unlockAccount, usernameTooLong,
+  type Account, CONNECTION_ERROR, MAX_USERNAME_BYTES, changePin, clearPendingCode, createAccount,
+  currentAccount, pendingCode, signInWithCode, signOutAccount, unlockAccount, usernameTooLong,
 } from '@/lib/account'
 import { normalizeRecoveryCode } from '@/lib/vault-recovery'
 import { getEntries, createEntry, updateEntry, deleteEntry, exportVault, importVault } from '@/lib/entries'
@@ -37,13 +36,11 @@ interface EditingEntry {
 
 type Screen = 'loading' | 'enter_username' | 'login' | 'code' | 'show_code' | 'list' | 'edit'
 
-// Para qué se pide el PIN: abrir, abrir una cuenta antigua, crear cuenta o fijar uno nuevo
-type PinMode = 'unlock' | 'legacy' | 'create' | 'reset'
+// Para qué se pide el PIN: abrir, crear cuenta o fijar uno nuevo
+type PinMode = 'unlock' | 'create' | 'reset'
 
 // Lo que queda por guardar mientras se muestra el código de recuperación
-type Pending =
-  | { kind: 'create'; pin: string }
-  | { kind: 'migrate'; legacyId: string; pin: string; vaultKey: CryptoKey }
+type Pending = { pin: string }
 
 const MAX_PIN_ATTEMPTS = 5
 
@@ -172,13 +169,11 @@ export default function PasswordManager() {
     setScreen('code')
   }, [])
 
-  // En un móvil sin sesión: cuenta antigua → PIN de siempre; si no → código del papel
-  const routeUser = useCallback(async (name: string) => {
-    const kind = await lookupAccount(name)
+  // En un móvil sin sesión se entra con el código del papel, o se crea una cuenta
+  const routeUser = useCallback((name: string) => {
     setUsername(name)
-    if (kind === 'legacy') askPin('legacy')
-    else askCode(kind === 'unknown')
-  }, [askPin, askCode])
+    askCode(true)
+  }, [askCode])
 
   useEffect(() => {
     async function init() {
@@ -193,7 +188,7 @@ export default function PasswordManager() {
         const name = localStorage.getItem('claus_username')
         if (name) {
           setUsernameInput(name)
-          await routeUser(name)
+          routeUser(name)
           return
         }
       } catch {
@@ -228,11 +223,8 @@ export default function PasswordManager() {
     try {
       if (pinMode === 'unlock' && account) {
         await openVault(await unlockAccount(account, finalPin), account.username)
-      } else if (pinMode === 'legacy') {
-        const legacy = await legacyLogin(username, finalPin)
-        showCode({ kind: 'migrate', legacyId: legacy.id, pin: finalPin, vaultKey: legacy.vaultKey })
       } else if (pinMode === 'create') {
-        showCode({ kind: 'create', pin: finalPin })
+        showCode({ pin: finalPin })
       } else if (pinMode === 'reset' && account && vaultKey) {
         const updated = await changePin(account, vaultKey, finalPin)
         setAccount(updated)
@@ -261,7 +253,7 @@ export default function PasswordManager() {
     } finally {
       unlocking.current = false
     }
-  }, [pinMode, twoStep, account, vaultKey, username, failedPins, openVault, showCode, askCode, showError, showToast])
+  }, [pinMode, twoStep, account, vaultKey, failedPins, openVault, showCode, askCode, showError, showToast])
 
   const handlePinPress = useCallback((digit: string) => {
     setPin(prev => {
@@ -287,15 +279,10 @@ export default function PasswordManager() {
     }
   }, [pin, twoStep, pinStep, confirmPin, doUnlock])
 
-  const handleUsernameSubmit = useCallback(async () => {
+  const handleUsernameSubmit = useCallback(() => {
     const name = usernameInput.toLowerCase().trim()
-    if (!name) return
-    try {
-      await routeUser(name)
-    } catch {
-      showToast(CONNECTION_ERROR, 'error')
-    }
-  }, [usernameInput, routeUser, showToast])
+    if (name) routeUser(name)
+  }, [usernameInput, routeUser])
 
   const handleCodeLogin = useCallback(() => runExclusive(async () => {
     const result = await signInWithCode(username, codeInput)
@@ -314,22 +301,13 @@ export default function PasswordManager() {
     askPin('create')
   }, [username, askPin, showToast])
 
-  // Tras confirmar que el código está en papel: crea o migra la cuenta
+  // Tras confirmar que el código está en papel: crea la cuenta
   const handleCodeSaved = useCallback(() => runExclusive(async () => {
     if (!pending) return
     if (normalizeRecoveryCode(codeConfirm) !== normalizeRecoveryCode(shownCode).slice(-4)) {
       throw new Error('Els 4 últims caràcters no coincideixen. Revisa el paper.')
     }
-    let saved: Account
-    let key: CryptoKey
-    if (pending.kind === 'create') {
-      const created = await createAccount(username, pending.pin, shownCode)
-      saved = created.account
-      key = created.vaultKey
-    } else {
-      saved = await migrateLegacy(username, pending.legacyId, pending.pin, pending.vaultKey, shownCode)
-      key = pending.vaultKey
-    }
+    const { account: saved, vaultKey: key } = await createAccount(username, pending.pin, shownCode)
     clearPendingCode(username)
     localStorage.setItem('claus_username', username)
     setAccount(saved)
@@ -367,9 +345,8 @@ export default function PasswordManager() {
           await updateEntry(id, editingEntry, vaultKey)
           setEntries(prev => prev.map(e => e.id === id ? { ...editingEntry, id } : e))
         } else {
-          const isRetry = createAttempted.current
           createAttempted.current = true
-          const id = await createEntry(username, editingEntry, vaultKey, isRetry)
+          const id = await createEntry(username, editingEntry, vaultKey)
           setEntries(prev => [...prev.filter(e => e.id !== id), { ...editingEntry, id }])
         }
       } catch (err) {
@@ -550,7 +527,6 @@ export default function PasswordManager() {
   if (screen === 'login') {
     const texts: Record<PinMode, [string, string]> = {
       unlock: [`Hola, ${username}`, 'Escriu el teu PIN'],
-      legacy: [`Hola, ${username}`, 'Escriu el teu PIN'],
       create: [pinStep === 'enter' ? 'Crea el teu PIN' : 'Confirma el PIN', '6 dígits'],
       reset: [pinStep === 'enter' ? 'Tria el teu PIN' : 'Confirma el PIN', pinStep === 'enter' ? 'Pot ser el mateix que abans' : '6 dígits'],
     }

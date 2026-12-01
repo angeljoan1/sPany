@@ -1,4 +1,4 @@
-import { supabase, insertOnce } from './supabase'
+import { supabase, insertEntriesOnce } from './supabase'
 import { encrypt, decrypt, encryptBackup, decryptBackup, isPasswordBackup } from './crypto'
 
 export interface Entry {
@@ -27,43 +27,24 @@ async function getUserId(username: string): Promise<string> {
   return data.id
 }
 
-// Guarda una entrada nueva y devuelve su id.
-// En un reintento comprueba antes si el intento anterior llegó a guardarse.
+// Guarda una entrada nueva y devuelve su id. El id es el del formulario (clientId): si el
+// guardado se repite, la clave primaria rechaza la copia y solo se actualiza el contenido.
 export async function createEntry(
   username: string,
   entry: Entry,
-  vaultKey: CryptoKey,
-  isRetry = false
+  vaultKey: CryptoKey
 ): Promise<string> {
-  if (isRetry && entry.clientId) {
-    const { entries } = await getEntries(username, vaultKey)
-    const saved = entries.find(e => e.clientId === entry.clientId)
-    if (saved?.id) {
-      await updateEntry(saved.id, entry, vaultKey)
-      return saved.id
-    }
-  }
-
   const userId = await getUserId(username)
   const encryptedData = await encrypt(JSON.stringify(entry), vaultKey)
-
   const id = entry.clientId ?? crypto.randomUUID()
-  const { error, duplicate, idsUsed } = await insertOnce('entries', [
-    { id, user_id: userId, encrypted_data: encryptedData },
-  ])
 
+  const { error, duplicate } = await insertEntriesOnce([{ id, user_id: userId, encrypted_data: encryptedData }])
   if (duplicate) {
-    // Ya se había guardado: lo dejamos con el contenido actual
-    await updateEntry(id, entry, vaultKey)
+    await updateEntry(id, entry, vaultKey) // Ya se había guardado
   } else if (error) {
     throw new Error(error.message)
   }
-  if (idsUsed) return id
-
-  const { entries } = await getEntries(username, vaultKey)
-  const saved = entries.find(e => e.clientId === entry.clientId)
-  if (!saved?.id) throw new Error('No se ha podido confirmar el guardado')
-  return saved.id
+  return id
 }
 
 // Obtiene y descifra todas las entradas de un usuario
@@ -192,7 +173,7 @@ export async function importVault(
         vaultKey
       ),
     })))
-    const { error, duplicate } = await insertOnce('entries', rows)
+    const { error, duplicate } = await insertEntriesOnce(rows)
     // Con ids recién generados, un duplicado es este mismo envío repetido
     if (error && !duplicate) throw new Error("No s'han pogut guardar les claus. Comprova la connexió.")
   }

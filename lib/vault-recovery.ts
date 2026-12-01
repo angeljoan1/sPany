@@ -97,14 +97,3 @@ export async function unlockWithRecovery(code: string, wrappedRecovery: string):
 export async function rewrapPin(vaultKey: CryptoKey, newPin: string): Promise<string> {
   return wrap(await exportKey(vaultKey), newPin)
 }
-
-// Envuelve con un código ya mostrado al usuario (alta o migración de una cuenta antigua).
-export async function wrapRecovery(vaultKey: CryptoKey, code: string): Promise<string> {
-  return wrap(await exportKey(vaultKey), normalizeRecoveryCode(code))
-}
-
-// Rota el código: al usar el de papel se emite otro y se invalida el anterior.
-export async function rewrapRecovery(vaultKey: CryptoKey): Promise<{ code: string; wrapped: string }> {
-  const code = generateRecoveryCode()
-  return { code, wrapped: await wrap(await exportKey(vaultKey), normalizeRecoveryCode(code)) }
-}

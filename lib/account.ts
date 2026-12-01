@@ -9,11 +9,12 @@
 
 import type { AuthError } from '@supabase/supabase-js'
 import { supabase } from './supabase'
-import { CONNECTION_ERROR } from './auth'
 import {
   createVault, generateRecoveryCode, normalizeRecoveryCode,
-  rewrapPin, unlockWithPin, unlockWithRecovery, wrapRecovery,
+  rewrapPin, unlockWithPin, unlockWithRecovery,
 } from './vault-recovery'
+
+export const CONNECTION_ERROR = 'No es pot connectar amb el servidor. Torna-ho a provar més tard.'
 
 const AUTH_EMAIL_DOMAIN = 'claus.angeljoan.com'
 // L'adreça admet 64 caràcters abans de l'@: «u-» més el nom en hexadecimal
@@ -25,10 +26,6 @@ export interface Account {
   wrapped_pin: string
   wrapped_recovery: string
 }
-
-// 'legacy': compte encara amb el sistema antic. 'migrated': ja té codi en paper.
-// 'unknown': no existeix, o (quan la porta estigui tancada) no es pot saber.
-export type AccountKind = 'legacy' | 'migrated' | 'unknown'
 
 const hex = (text: string) =>
   Array.from(new TextEncoder().encode(text), b => b.toString(16).padStart(2, '0')).join('')
@@ -45,18 +42,6 @@ function authError(error: AuthError): Error {
   if (error.status === 429) return new Error('Massa intents. Espera uns minuts i torna-ho a provar.')
   if (error.code === 'invalid_credentials') return new Error('Usuari o codi incorrectes.')
   return new Error(error.message)
-}
-
-// Abans d'entrar en un mòbil sense sessió: indica quin camí ha de seguir l'usuari
-export async function lookupAccount(username: string): Promise<AccountKind> {
-  const { data, error } = await supabase
-    .from('users')
-    .select('id, auth_id')
-    .eq('username', username)
-    .maybeSingle()
-  if (error) throw new Error(CONNECTION_ERROR)
-  if (!data) return 'unknown'
-  return data.auth_id ? 'migrated' : 'legacy'
 }
 
 // El compte de la sessió desada en aquest mòbil, si n'hi ha
@@ -174,36 +159,6 @@ export async function createAccount(
     throw new Error(CONNECTION_ERROR)
   }
   return { account, vaultKey }
-}
-
-// Passa un compte del sistema antic al nou sense tocar les claus: només canvia la clau
-// que obre la bóveda. Les dades antigues es queden fins al pas 3, per si cal tornar enrere.
-export async function migrateLegacy(
-  username: string,
-  legacyId: string,
-  pin: string,
-  vaultKey: CryptoKey,
-  code: string
-): Promise<Account> {
-  const authId = await authenticate(username, code, true)
-  const wrapped_pin = await rewrapPin(vaultKey, pin)
-  const wrapped_recovery = await wrapRecovery(vaultKey, code)
-
-  const { data, error } = await supabase
-    .from('users')
-    .update({ auth_id: authId, wrapped_pin, wrapped_recovery })
-    .eq('id', legacyId)
-    .is('auth_id', null)
-    .select('id')
-  if (error) throw new Error(CONNECTION_ERROR)
-
-  if (data.length !== 1) {
-    // Un intent anterior ja la va migrar
-    const saved = await currentAccount()
-    if (saved?.id === legacyId) return saved
-    throw new Error("No s'ha pogut protegir el compte. Demana ajuda.")
-  }
-  return { id: legacyId, username, wrapped_pin, wrapped_recovery }
 }
 
 // El codi pendent es desa en aquest mòbil fins que el compte queda protegit. Així, si es
