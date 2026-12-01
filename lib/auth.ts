@@ -1,7 +1,11 @@
-import { supabase } from './supabase'
-import { deriveKey, generateVaultKey, exportKey, importKey, encrypt, decrypt } from './crypto'
+// Sistema antiguo (PIN con sal derivada del usuario). Solo se usa para abrir una cuenta
+// por última vez y migrarla al sistema nuevo (lib/account.ts). Se elimina tras el paso 3.
 
-// Salt derived from username, padded/truncated to 16 bytes
+import { supabase } from './supabase'
+import { deriveKey, importKey, decrypt } from './crypto'
+
+export const CONNECTION_ERROR = 'No es pot connectar amb el servidor. Torna-ho a provar més tard.'
+
 function getSalt(username: string): Uint8Array<ArrayBuffer> {
   const encoder = new TextEncoder()
   const encoded = encoder.encode(username.padEnd(16, '0').slice(0, 16))
@@ -16,58 +20,20 @@ async function hashPin(pin: string, username: string): Promise<string> {
   return btoa(String.fromCharCode(...new Uint8Array(hash)))
 }
 
-export async function checkUserExists(username: string): Promise<boolean> {
-  const { data } = await supabase
-    .from('users')
-    .select('id')
-    .eq('username', username)
-    .single()
-  return !!data
-}
-
-export async function getUsers(): Promise<string[]> {
-  const { data } = await supabase
-    .from('users')
-    .select('username')
-    .order('created_at', { ascending: true })
-  return data ? data.map((u) => u.username) : []
-}
-
-// Creates a new user: hashes the PIN, generates a vault key, encrypts it with the PIN key
-export async function register(username: string, pin: string): Promise<CryptoKey> {
-  const pinHash = await hashPin(pin, username)
-  const salt = getSalt(username)
-  const pinKey = await deriveKey(pin, salt)
-  const vaultKey = await generateVaultKey()
-  const vaultKeyB64 = await exportKey(vaultKey)
-  const encryptedVaultKey = await encrypt(vaultKeyB64, pinKey)
-
-  const { error } = await supabase.from('users').insert({
-    username,
-    pin_hash: pinHash,
-    encrypted_vault_key: encryptedVaultKey,
-  })
-
-  if (error) throw new Error(error.message)
-
-  return vaultKey
-}
-
-// Verifies the PIN and decrypts the vault key
-export async function login(username: string, pin: string): Promise<CryptoKey> {
+export async function legacyLogin(username: string, pin: string): Promise<{ id: string; vaultKey: CryptoKey }> {
   const { data: user, error } = await supabase
     .from('users')
-    .select('*')
+    .select('id, pin_hash, encrypted_vault_key')
     .eq('username', username)
-    .single()
+    .maybeSingle()
 
-  if (error || !user) throw new Error('Usuari no trobat')
+  if (error) throw new Error(CONNECTION_ERROR)
+  if (!user) throw new Error('Usuari no trobat')
 
   const pinHash = await hashPin(pin, username)
   if (pinHash !== user.pin_hash) throw new Error('PIN incorrecte')
 
-  const salt = getSalt(username)
-  const pinKey = await deriveKey(pin, salt)
+  const pinKey = await deriveKey(pin, getSalt(username))
   const vaultKeyB64 = await decrypt(user.encrypted_vault_key, pinKey)
-  return importKey(vaultKeyB64)
+  return { id: user.id, vaultKey: await importKey(vaultKeyB64) }
 }

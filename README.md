@@ -6,22 +6,22 @@ Live at [claus.angeljoan.com](https://claus.angeljoan.com)
 
 ## How it works
 
-Each user has a vault key (AES-256) that is encrypted with a PIN-derived key (PBKDF2, 310k iterations, SHA-256) before being stored in the database. Passwords are encrypted client-side with the vault key using AES-256-GCM before any data leaves the browser.
+Each user has a vault key (AES-256) stored twice in the database: wrapped with a key derived from their PIN, and with a key derived from a paper recovery code (PBKDF2-SHA-256, random salt per wrap). Accounts use Supabase Auth with row-level security, so each user can only read their own rows. Passwords are encrypted client-side with the vault key using AES-256-GCM before any data leaves the browser.
 
 ## Features
 
-- PIN-based authentication (6 digits) with haptic feedback
+- PIN unlock (6 digits) with haptic feedback
+- Paper recovery code for a new device or a forgotten PIN
 - Client-side AES-256-GCM encryption via Web Crypto API
 - Add, edit, and delete credentials
 - Password generator
-- Encrypted backup export and import
+- Password-protected backup export and import
 
 ## Tech stack
 
 - [Next.js 16](https://nextjs.org) — React framework
 - [Supabase](https://supabase.com) — database and backend
 - [Tailwind CSS v4](https://tailwindcss.com) — styling
-- [shadcn/ui](https://ui.shadcn.com) — UI components
 - [Web Crypto API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API) — all cryptography, no third-party crypto libraries
 
 ## Running locally
